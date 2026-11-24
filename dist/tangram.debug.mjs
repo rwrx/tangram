@@ -28120,7 +28120,7 @@ function extendLeaflet(options) {
     let layerBaseClass = L.GridLayer ? L.GridLayer : L.TileLayer;
     let leafletVersion = layerBaseClass === L.GridLayer ? '1.x' : '0.7.x';
     let layerClassConfig = {};
-    let setZoomAroundNoMoveEnd; // alternate zoom functions defined below
+    let setZoomAroundNoMoveEnd, getZoomOrigin; // alternate zoom functions defined below
 
     // If extending leaflet 0.7.x TileLayer, additional modifications are needed
     if (layerBaseClass === L.TileLayer) {
@@ -28442,14 +28442,28 @@ function extendLeaflet(options) {
                 // remember what center/zoom to set after animation
                 this._animateToCenter = center;
                 this._animateToZoom = zoom;
+                // Leaflet sets the view when the zoom ends, the markers are updated with a 'zoom' event like
+                // after Leaflet's own animation (Leaflet 1.7+), e.g. when the animation was stopped
+                this._tempFireZoomEvent = true;
 
                 // replace leaflet CSS animation with Tangram animation to keep markers/SVG in sync
                 // (this is a workaround from not being able to easily track/sync to on-going CSS animations in JS)
-                flyAround(layer, center, zoom);
+                // `center` is where the view's center ends up, the animation zooms around the point that
+                // stays in place: otherwise Leaflet moves the view there when the zoom ends, without
+                // updating the markers, which then stay off their places
+                flyAround(layer, getZoomOrigin(this, center, zoom), zoom);
               }
 
               // Work around webkit not firing 'transitionend', see https://github.com/Leaflet/Leaflet/issues/3689, 2693
-              setTimeout(L.Util.bind(this._onZoomTransitionEnd, this), 250);
+              setTimeout(() => {
+                // The view stays where the animation and any pan meanwhile (e.g. a popup opened and
+                // panned into the view) left it: Leaflet would move it back to the zoom's center
+                // without updating the markers (before Leaflet 1.7), which would stay off their places
+                if (this._animatingZoom) {
+                  this._animateToCenter = this.getCenter();
+                }
+                this._onZoomTransitionEnd();
+              }, 250);
             };
           }
         }
@@ -28574,6 +28588,16 @@ function extendLeaflet(options) {
       }
     });
 
+    // The point that stays in place while zooming to the center and zoom, see Leaflet's _tryAnimatedZoom
+    getZoomOrigin = function (map, center, zoom) {
+      var scale = map.getZoomScale(zoom);
+      if (scale === 1) {
+        return center;
+      }
+      var offset = map._getCenterOffset(center).divideBy(1 - 1 / scale);
+      return map.containerPointToLatLng(map.getSize().divideBy(2).add(offset));
+    };
+
     // Modified version of Leaflet's setZoomAround that doesn't trigger a moveEnd event
     setZoomAroundNoMoveEnd = function (layer, latlng, zoom) {
       var map = layer._map,
@@ -28659,7 +28683,7 @@ return index;
 // Script modules can't expose exports
 try {
 	Tangram.debug.ESM = true; // mark build as ES module
-	Tangram.debug.SHA = '7d497b6a481607838d4e90114b8d89ef6955792a';
+	Tangram.debug.SHA = '43522b366eaec381a4cdf0202119632d28dcb45f';
 	if (true === true && typeof window === 'object') {
 	    window.Tangram = Tangram;
 	}

@@ -12,7 +12,7 @@ module.exports = async function (config) {
         basePath: '',
         frameworks: ['mocha', 'sinon'],
         files: [
-            'https://unpkg.com/leaflet@1.3.4/dist/leaflet.js', // TODO: update leaflet version
+            'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js', // the version Trackbook uses
             {
                 pattern : 'test/fixtures/*',
                 watched : false,

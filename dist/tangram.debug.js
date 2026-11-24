@@ -30343,7 +30343,7 @@ function extendLeaflet(options) {
     var layerBaseClass = L.GridLayer ? L.GridLayer : L.TileLayer;
     var leafletVersion = layerBaseClass === L.GridLayer ? '1.x' : '0.7.x';
     var layerClassConfig = {};
-    var setZoomAroundNoMoveEnd; // alternate zoom functions defined below
+    var setZoomAroundNoMoveEnd, getZoomOrigin; // alternate zoom functions defined below
 
     // If extending leaflet 0.7.x TileLayer, additional modifications are needed
     if (layerBaseClass === L.TileLayer) {
@@ -30659,6 +30659,7 @@ function extendLeaflet(options) {
               originalHandlers.map._animateZoom = map._animateZoom;
             }
             map._animateZoom = function (center, zoom, startAnim, noUpdate) {
+              var _this2 = this;
               if (this !== layer._map) {
                 // only call overloaded method on a tangram layer
                 originalHandlers.map._animateZoom.call(this, center, zoom, startAnim, noUpdate);
@@ -30670,14 +30671,28 @@ function extendLeaflet(options) {
                 // remember what center/zoom to set after animation
                 this._animateToCenter = center;
                 this._animateToZoom = zoom;
+                // Leaflet sets the view when the zoom ends, the markers are updated with a 'zoom' event like
+                // after Leaflet's own animation (Leaflet 1.7+), e.g. when the animation was stopped
+                this._tempFireZoomEvent = true;
 
                 // replace leaflet CSS animation with Tangram animation to keep markers/SVG in sync
                 // (this is a workaround from not being able to easily track/sync to on-going CSS animations in JS)
-                flyAround(layer, center, zoom);
+                // `center` is where the view's center ends up, the animation zooms around the point that
+                // stays in place: otherwise Leaflet moves the view there when the zoom ends, without
+                // updating the markers, which then stay off their places
+                flyAround(layer, getZoomOrigin(this, center, zoom), zoom);
               }
 
               // Work around webkit not firing 'transitionend', see https://github.com/Leaflet/Leaflet/issues/3689, 2693
-              setTimeout(L.Util.bind(this._onZoomTransitionEnd, this), 250);
+              setTimeout(function () {
+                // The view stays where the animation and any pan meanwhile (e.g. a popup opened and
+                // panned into the view) left it: Leaflet would move it back to the zoom's center
+                // without updating the markers (before Leaflet 1.7), which would stay off their places
+                if (_this2._animatingZoom) {
+                  _this2._animateToCenter = _this2.getCenter();
+                }
+                _this2._onZoomTransitionEnd();
+              }, 250);
             };
           }
         }
@@ -30692,12 +30707,12 @@ function extendLeaflet(options) {
         this.scene.resizeMap(size.x, size.y);
       },
       resizeOnFirstVisible: function resizeOnFirstVisible() {
-        var _this2 = this;
+        var _this3 = this;
         var first_visibility = true;
         this.hooks.visibilitychange = function () {
           if (first_visibility) {
             first_visibility = false;
-            _this2.updateSize();
+            _this3.updateSize();
           }
         };
         document.addEventListener('visibilitychange', this.hooks.visibilitychange);
@@ -30736,40 +30751,40 @@ function extendLeaflet(options) {
       },
       // Tie Leaflet event handlers to Tangram feature selection
       setupSelectionEventHandlers: function setupSelectionEventHandlers(map) {
-        var _this3 = this;
+        var _this4 = this;
         this._selection_events = {};
         this._selection_radius = null; // optional radius
 
         this.hooks.click = function (event) {
-          if (typeof _this3._selection_events.click === 'function') {
-            _this3.scene.getFeatureAt(event.containerPoint, {
-              radius: _this3._selection_radius
+          if (typeof _this4._selection_events.click === 'function') {
+            _this4.scene.getFeatureAt(event.containerPoint, {
+              radius: _this4._selection_radius
             }).then(function (selection) {
               var results = Object.assign({}, selection, {
                 leaflet_event: event
               });
-              _this3._selection_events.click(results);
+              _this4._selection_events.click(results);
             });
           }
         };
         map.on('click', this.hooks.click);
         this.hooks.mousemove = function (event) {
-          if (typeof _this3._selection_events.hover === 'function') {
-            _this3.scene.getFeatureAt(event.containerPoint, {
-              radius: _this3._selection_radius
+          if (typeof _this4._selection_events.hover === 'function') {
+            _this4.scene.getFeatureAt(event.containerPoint, {
+              radius: _this4._selection_radius
             }).then(function (selection) {
               var results = Object.assign({}, selection, {
                 leaflet_event: event
               });
-              _this3._selection_events.hover(results);
+              _this4._selection_events.hover(results);
             });
           }
         };
         map.on('mousemove', this.hooks.mousemove);
         this.hooks.mouseout = function (event) {
           // When mouse leaves map, send an additional selection event to indicate no feature is selected
-          if (typeof _this3._selection_events.hover === 'function') {
-            _this3._selection_events.hover({
+          if (typeof _this4._selection_events.hover === 'function') {
+            _this4._selection_events.hover({
               changed: true,
               leaflet_event: event
             });
@@ -30789,12 +30804,12 @@ function extendLeaflet(options) {
       // Track the # of layers in the map pane
       // Used to optimize Tangram redraw sensitivity (redraw more frequently when needing to sync w/other layers)
       trackMapLayerCounts: function trackMapLayerCounts(map) {
-        var _this4 = this;
+        var _this5 = this;
         this._updateMapLayerCount = function () {
           var nodes = map.getPanes().mapPane.childNodes;
-          _this4._mapLayerCount = 0;
+          _this5._mapLayerCount = 0;
           for (var i = 0; i < nodes.length; i++) {
-            _this4._mapLayerCount += nodes[i].childNodes.length;
+            _this5._mapLayerCount += nodes[i].childNodes.length;
           }
         };
         map.on('layeradd layerremove overlayadd overlayremove', this._updateMapLayerCount);
@@ -30804,6 +30819,16 @@ function extendLeaflet(options) {
         topojson.mergeDebugSettings(this.options.debug || {});
       }
     });
+
+    // The point that stays in place while zooming to the center and zoom, see Leaflet's _tryAnimatedZoom
+    getZoomOrigin = function getZoomOrigin(map, center, zoom) {
+      var scale = map.getZoomScale(zoom);
+      if (scale === 1) {
+        return center;
+      }
+      var offset = map._getCenterOffset(center).divideBy(1 - 1 / scale);
+      return map.containerPointToLatLng(map.getSize().divideBy(2).add(offset));
+    };
 
     // Modified version of Leaflet's setZoomAround that doesn't trigger a moveEnd event
     setZoomAroundNoMoveEnd = function setZoomAroundNoMoveEnd(layer, latlng, zoom) {
@@ -30890,7 +30915,7 @@ return index;
 // Script modules can't expose exports
 try {
 	Tangram.debug.ESM = false; // mark build as ES module
-	Tangram.debug.SHA = '7d497b6a481607838d4e90114b8d89ef6955792a';
+	Tangram.debug.SHA = '43522b366eaec381a4cdf0202119632d28dcb45f';
 	if (false === true && typeof window === 'object') {
 	    window.Tangram = Tangram;
 	}

@@ -109,6 +109,67 @@ describe('Leaflet plugin', () => {
         });
     });
 
+    describe('zooming to another place with an animation', () => {
+        let subject, sizedMap, container;
+
+        beforeEach((done) => {
+            // The zoom is animated only on a map with a size
+            container = document.createElement('div');
+            container.style.width = '400px';
+            container.style.height = '400px';
+            document.body.appendChild(container);
+            sizedMap = window.L.map(container, { maxZoom: 20 });
+            sizedMap.setView([0, 0], 10);
+            subject = makeOne();
+            subject.on('init', () => done());
+            subject.addTo(sizedMap);
+        });
+
+        afterEach(() => {
+            subject.remove();
+            sizedMap.remove();
+            container.remove();
+        });
+
+        it('leaves the markers in their places', (done) => {
+            // Off the center, the animation zooms around another point
+            let place = sizedMap.containerPointToLatLng([300, 120]);
+            let marker = window.L.marker(place).addTo(sizedMap);
+
+            sizedMap.setView(place, 12, { animate: true });
+
+            // Tangram's animation ends with a 'zoomend', Leaflet's zoom ends 250 ms after its start (and can move the view)
+            setTimeout(() => {
+                assert.isFalse(sizedMap._animatingZoom);
+                assert.equal(sizedMap.getZoom(), 12);
+                let markerPoint = window.L.DomUtil.getPosition(marker._icon);
+                let placePoint = sizedMap.latLngToLayerPoint(place).round();
+                assert.closeTo(markerPoint.x, placePoint.x, 1);
+                assert.closeTo(markerPoint.y, placePoint.y, 1);
+                done();
+            }, 500);
+        });
+
+        it('leaves the markers in their places when the map is panned meanwhile', (done) => {
+            let place = sizedMap.containerPointToLatLng([300, 120]);
+            let marker = window.L.marker(place).addTo(sizedMap);
+
+            sizedMap.setView(place, 12, { animate: true });
+            // E.g. a popup opened meanwhile, panned into the view
+            window.L.Util.requestAnimFrame(() => sizedMap.panBy([30, -40]));
+
+            setTimeout(() => {
+                assert.isFalse(sizedMap._animatingZoom);
+                assert.equal(sizedMap.getZoom(), 12);
+                let markerPoint = window.L.DomUtil.getPosition(marker._icon);
+                let placePoint = sizedMap.latLngToLayerPoint(place).round();
+                assert.closeTo(markerPoint.x, placePoint.x, 1);
+                assert.closeTo(markerPoint.y, placePoint.y, 1);
+                done();
+            }, 800);
+        });
+    });
+
     describe.skip('removing and then re-adding to a map', () => {
         let subject, scene;
 
