@@ -177,7 +177,7 @@ function _createClass(e, r, t) {
   }), e;
 }
 
-var version$1 = "0.24.4";
+var version$1 = "0.24.5";
 
 var version = 'v' + version$1;
 
@@ -30917,7 +30917,7 @@ return index;
 // Script modules can't expose exports
 try {
 	Tangram.debug.ESM = false; // mark build as ES module
-	Tangram.debug.SHA = 'cbcb46211fa8ff571fac8c26b09d060e1f353e41';
+	Tangram.debug.SHA = '06799770e7cb8f5969d55e80ab36395196dfa64f';
 	if (false === true && typeof window === 'object') {
 	    window.Tangram = Tangram;
 	}
