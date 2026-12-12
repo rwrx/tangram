@@ -12761,7 +12761,7 @@ var FontManager = {
   // TODO: consider support for multiple format URLs per face, unicode ranges
   injectFontFace: function injectFontFace(_ref) {
     return new Promise(function ($return, $error) {
-      var family, url, weight, style, data, bytes, str, i, face, css, style_el;
+      var family, url, weight, style, data, bytes, str, i, descriptors, face, css, style_el;
       family = _ref.family, url = _ref.url, weight = _ref.weight, style = _ref.style;
       this.supportsNativeFontLoading();
 
@@ -12797,25 +12797,27 @@ var FontManager = {
           }
         }.bind(this), $error);
       }
+
+      // The map's text is drawn once its faces are loaded (see loadFontsFor()), font-display matters only to the
+      // page's text using the same family: shown in a fallback font until they load rather than hidden
       function $If_4() {
         if (this.supports_native_font_loading) {
+          descriptors = {
+            weight: weight,
+            style: style,
+            display: 'swap'
+          };
           if (typeof data === 'string') {
             // add as URL
-            face = new FontFace(family, "url(".concat(encodeURI(data), ")"), {
-              weight: weight,
-              style: style
-            });
+            face = new FontFace(family, "url(".concat(encodeURI(data), ")"), descriptors);
           } else if (data instanceof Uint8Array) {
             // add as binary data
-            face = new FontFace(family, data, {
-              weight: weight,
-              style: style
-            });
+            face = new FontFace(family, data, descriptors);
           }
           document.fonts.add(face);
           log('trace', 'Adding FontFace to document.fonts:', face);
         } else {
-          css = "\n                @font-face {\n                    font-family: '".concat(family, "';\n                    font-weight: ").concat(weight || 'normal', ";\n                    font-style: ").concat(style || 'normal', ";\n                    src: url(").concat(encodeURI(data), ");\n                }");
+          css = "\n                @font-face {\n                    font-family: '".concat(family, "';\n                    font-weight: ").concat(weight || 'normal', ";\n                    font-style: ").concat(style || 'normal', ";\n                    font-display: swap;\n                    src: url(").concat(encodeURI(data), ");\n                }");
           style_el = document.createElement('style');
           style_el.appendChild(document.createTextNode(''));
           document.head.appendChild(style_el);
@@ -30915,7 +30917,7 @@ return index;
 // Script modules can't expose exports
 try {
 	Tangram.debug.ESM = false; // mark build as ES module
-	Tangram.debug.SHA = 'ffe5075e2bb274a38b40d962d723acf81d8e5f67';
+	Tangram.debug.SHA = 'cbcb46211fa8ff571fac8c26b09d060e1f353e41';
 	if (false === true && typeof window === 'object') {
 	    window.Tangram = Tangram;
 	}

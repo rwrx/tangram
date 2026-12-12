@@ -160,14 +160,17 @@ const FontManager = {
             }
         }
 
+        // The map's text is drawn once its faces are loaded (see loadFontsFor()), font-display matters only to the
+        // page's text using the same family: shown in a fallback font until they load rather than hidden
         if (this.supports_native_font_loading) {
             // Use native FontFace API
+            const descriptors = { weight, style, display: 'swap' };
             let face;
             if (typeof data === 'string') { // add as URL
-                face = new FontFace(family, `url(${encodeURI(data)})`, { weight, style });
+                face = new FontFace(family, `url(${encodeURI(data)})`, descriptors);
             }
             else if (data instanceof Uint8Array) { // add as binary data
-                face = new FontFace(family, data, { weight, style });
+                face = new FontFace(family, data, descriptors);
             }
             document.fonts.add(face);
             log('trace', 'Adding FontFace to document.fonts:', face);
@@ -179,6 +182,7 @@ const FontManager = {
                     font-family: '${family}';
                     font-weight: ${weight || 'normal'};
                     font-style: ${style || 'normal'};
+                    font-display: swap;
                     src: url(${encodeURI(data)});
                 }`;
             let style_el = document.createElement('style');
