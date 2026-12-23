@@ -26948,7 +26948,10 @@ class Scene {
     topojson.Task.setState({
       user_moving_view: this.view.user_input_active
     });
-    this.tile_manager.updateDeferredLabels();
+    // Not in the last frame after destroy(), which has already removed the tile manager
+    if (this.tile_manager) {
+      this.tile_manager.updateDeferredLabels();
+    }
     topojson.Task.processAll();
 
     // Request the next frame if not scheduled to stop
@@ -28735,7 +28738,7 @@ return index;
 // Script modules can't expose exports
 try {
 	Tangram.debug.ESM = true; // mark build as ES module
-	Tangram.debug.SHA = '6dc80e015044fdbc62b8c39ce823b48d999e4198';
+	Tangram.debug.SHA = 'd02583df348b9f33fdade31bcdf9fb957d579f6b';
 	if (true === true && typeof window === 'object') {
 	    window.Tangram = Tangram;
 	}

@@ -80,6 +80,21 @@ describe('Scene', function () {
         });
     });
 
+    describe('.renderLoop()', () => {
+
+        it('runs its last frame after the scene was destroyed', async () => {
+            const scene = makeScene({});
+            sinon.stub(scene.view, 'findVisibleTileCoordinates').returns([]);
+            scene.view.setView(nycLatLng);
+            await scene.load();
+
+            // destroy() schedules the loop to stop, the frame already requested still runs
+            scene.destroy();
+            assert.doesNotThrow(() => scene.renderLoop());
+        });
+
+    });
+
     describe('.resizeMap()', () => {
         let height = 100;
         let width = 200;
