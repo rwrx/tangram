@@ -41,6 +41,55 @@ describe('TileManager', function () {
             assert.isNull(tile_manager.collision.task);
         });
 
+        describe('while the user moves the view', () => {
+
+            beforeEach(() => {
+                // A built tile without labels, the pass has nothing to place
+                tile_manager.renderable_tiles = [{
+                    key: 'k', valid: true, built: true, build_id: 1, meshes: {}, pending_label_meshes: {},
+                    coords: midtownTile, style_z: midtownTile.z, isProxy: () => false, swapPendingLabels: () => {},
+                    min: { x: 0, y: 0 }, span: { x: 256, y: 256 }
+                }];
+                view.markUserInput(10000);
+            });
+
+            it('waits until the user stops, then collides the labels', async () => {
+                tile_manager.collision.zoom = null;
+
+                tile_manager.updateLabels();
+                assert.isTrue(tile_manager.collision.deferred);
+                assert.isNull(tile_manager.collision.zoom);
+
+                // Not while the user still moves the view
+                tile_manager.updateDeferredLabels();
+                assert.isNull(tile_manager.collision.zoom);
+
+                view.user_input_until = 0;
+                tile_manager.updateDeferredLabels();
+                assert.isFalse(tile_manager.collision.deferred);
+                assert.equal(tile_manager.collision.zoom, '17.00');
+                await tile_manager.collision.task?.promise;
+            });
+
+            it('waits when the view was zoomed in', () => {
+                tile_manager.collision.zoom = '16.00';
+
+                tile_manager.updateLabels();
+                assert.isTrue(tile_manager.collision.deferred);
+                assert.equal(tile_manager.collision.zoom, '16.00');
+            });
+
+            it('collides the labels when the view was zoomed out, they would pile up', async () => {
+                tile_manager.collision.zoom = '18.00';
+
+                tile_manager.updateLabels();
+                assert.isFalse(tile_manager.collision.deferred);
+                assert.equal(tile_manager.collision.zoom, '17.00');
+                await tile_manager.collision.task?.promise;
+            });
+
+        });
+
     });
 
     describe('.queueCoordinate(coords)', () => {

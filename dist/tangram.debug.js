@@ -15090,7 +15090,8 @@ var View = /*#__PURE__*/function () {
     this.pan_snap_timer = 0;
     this.zoom_direction = 0;
     this.user_input_at = 0;
-    this.user_input_timeout = 50;
+    this.user_input_timeout = 50; // how long after an input the user still counts as moving the view, by default
+    this.user_input_until = 0;
     this.user_input_active = false;
 
     // Size of viewport in CSS pixels, device pixels, and mercator meters
@@ -15173,7 +15174,14 @@ var View = /*#__PURE__*/function () {
         this.camera.update();
       }
       this.pan_snap_timer = (+new Date() - this.panning_stop_at) / 1000;
-      this.user_input_active = +new Date() - this.user_input_at < this.user_input_timeout;
+      this.user_input_active = this.isUserInputActive();
+    }
+
+    // Whether the user is moving the view now (user_input_active is updated once per frame)
+  }, {
+    key: "isUserInputActive",
+    value: function isUserInputActive() {
+      return +new Date() < this.user_input_until;
     }
 
     // Set logical pixel size of viewport
@@ -15254,10 +15262,14 @@ var View = /*#__PURE__*/function () {
         this.panning_stop_at = +new Date();
       }
     }
+
+    // The user moves the view, for the given time (ms) from now
   }, {
     key: "markUserInput",
     value: function markUserInput() {
+      var timeout = arguments.length > 0 && arguments[0] !== undefined ? arguments[0] : this.user_input_timeout;
       this.user_input_at = +new Date();
+      this.user_input_until = Math.max(this.user_input_until, this.user_input_at + timeout);
     }
   }, {
     key: "ready",
@@ -27534,7 +27546,9 @@ var TileManager = /*#__PURE__*/function () {
       tile_keys: null,
       mesh_set: null,
       zoom: null,
-      zoom_steps: 3 // divisions per zoom at which labels are re-collided (e.g. 0, 0.33, 0.66)
+      zoom_steps: 3,
+      // divisions per zoom at which labels are re-collided (e.g. 0, 0.33, 0.66)
+      deferred: false // a collision pass waits until the user stops moving the view
     };
 
     // Provide a hook for this object to be called from worker threads
@@ -27671,6 +27685,17 @@ var TileManager = /*#__PURE__*/function () {
         return Promise.resolve({});
       }
 
+      // While the user moves the view (a drag, a pinch, a wheel zoom), only after zooming out: a pass collides all
+      // the labels of the visible tiles at once (tens of ms in a city on a phone, and it ran again every third of a
+      // zoom level and with each new tile), so the gesture stuttered. Panning and zooming in only move the labels
+      // apart, they stay as they were until the view stops (updateDeferredLabels); zooming out moves them closer
+      // together, without a pass they would pile up
+      if (this.view.isUserInputActive() && !this.isZoomedOutSinceCollision()) {
+        this.collision.deferred = true;
+        return Promise.resolve({});
+      }
+      this.collision.deferred = false;
+
       // Evaluate labels in order of tile build, to prevent previously visible labels
       // from disappearing, e.g. due to a newly loaded repeat label nearby
       tiles.sort(function (a, b) {
@@ -27740,6 +27765,23 @@ var TileManager = /*#__PURE__*/function () {
       //     log('debug', `Skip label layout due to on-going layout (zoom ${this.view.zoom.toFixed(2)}, tiles ${this.collision.tile_keys})`);
       // }
       return this.collision.task.promise;
+    }
+
+    // Whether the view was zoomed out by a step (zoom_steps) since the last label collision pass
+  }, {
+    key: "isZoomedOutSinceCollision",
+    value: function isZoomedOutSinceCollision() {
+      // (both rounded as strings)
+      return this.collision.zoom != null && Number(roundPrecision(this.view.zoom, this.collision.zoom_steps)) < Number(this.collision.zoom);
+    }
+
+    // The collision pass that waited while the user moved the view, once they stopped
+  }, {
+    key: "updateDeferredLabels",
+    value: function updateDeferredLabels() {
+      if (this.collision.deferred && !this.view.isUserInputActive()) {
+        this.updateLabels();
+      }
     }
   }, {
     key: "updateProxyTiles",
@@ -28930,6 +28972,7 @@ var Scene = /*#__PURE__*/function () {
       topojson.Task.setState({
         user_moving_view: this.view.user_input_active
       });
+      this.tile_manager.updateDeferredLabels();
       topojson.Task.processAll();
 
       // Request the next frame if not scheduled to stop
@@ -30323,6 +30366,11 @@ function leafletLayer(options) {
   return extendLeaflet(options);
 }
 
+// How long (ms) after a drag or pinch move the user still counts as moving the view: on a busy phone the frames between
+// two touch moves can be longer than the default 50 ms, and the heavy tasks that wait for the gesture's end then ran
+// in the middle of it
+var GESTURE_INPUT_TIMEOUT = 200;
+
 // save references to overloaded Leaflet methods
 var originalHandlers = {
   map: {},
@@ -30400,11 +30448,19 @@ function extendLeaflet(options) {
           _this._updating_tangram = false;
         };
         map.on('resize', this.hooks.resize);
-        this.hooks.move = function () {
+        this.hooks.move = function (event) {
           if (_this._updating_tangram) {
             return;
           }
           _this._updating_tangram = true;
+
+          // A pinch zoom (Leaflet's touch zoom) and a zoom animation are user input like a drag, so the
+          // heavy tasks (labels' text, label collision) wait until they end instead of making them stutter
+          if (event && event.pinch) {
+            _this.scene.view.markUserInput(GESTURE_INPUT_TIMEOUT);
+          } else if (event && event.flyTo) {
+            _this.scene.view.markUserInput();
+          }
           _this.scene.view.setPanning(true);
           var view = map.getCenter();
           view.zoom = Math.max(Math.min(map.getZoom(), map.getMaxZoom() || topojson.Geo.default_view_max_zoom), map.getMinZoom());
@@ -30423,7 +30479,7 @@ function extendLeaflet(options) {
         };
         map.on('moveend', this.hooks.moveend);
         this.hooks.drag = function () {
-          _this.scene.view.markUserInput();
+          _this.scene.view.markUserInput(GESTURE_INPUT_TIMEOUT);
         };
         map.on('drag', this.hooks.drag);
 
@@ -30917,7 +30973,7 @@ return index;
 // Script modules can't expose exports
 try {
 	Tangram.debug.ESM = false; // mark build as ES module
-	Tangram.debug.SHA = '06799770e7cb8f5969d55e80ab36395196dfa64f';
+	Tangram.debug.SHA = '2b98cbfde89c6ccb45d1d8f57a7a43fed3b407df';
 	if (false === true && typeof window === 'object') {
 	    window.Tangram = Tangram;
 	}

@@ -466,6 +466,7 @@ export default class Scene {
 
         // Pending background tasks
         Task.setState({ user_moving_view: this.view.user_input_active });
+        this.tile_manager.updateDeferredLabels();
         Task.processAll();
 
         // Request the next frame if not scheduled to stop

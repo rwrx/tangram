@@ -109,6 +109,40 @@ describe('Leaflet plugin', () => {
         });
     });
 
+    describe('moving the map', () => {
+        let subject;
+
+        beforeEach((done) => {
+            subject = makeOne();
+            subject.on('init', () => done());
+            subject.addTo(map);
+        });
+
+        afterEach(() => {
+            subject.remove();
+        });
+
+        it('is user input while pinching, so heavy tasks wait until the gesture ends', () => {
+            subject.scene.view.user_input_until = 0;
+            map.fire('move', { pinch: true });
+            assert.isTrue(subject.scene.view.isUserInputActive());
+            // Long enough for a busy phone's frames between two touch moves
+            assert.isAtLeast(subject.scene.view.user_input_until - Date.now(), 150);
+        });
+
+        it('is user input while dragging', () => {
+            subject.scene.view.user_input_until = 0;
+            map.fire('drag');
+            assert.isTrue(subject.scene.view.isUserInputActive());
+        });
+
+        it('is no user input when the app moves the map', () => {
+            subject.scene.view.user_input_until = 0;
+            map.fire('move');
+            assert.isFalse(subject.scene.view.isUserInputActive());
+        });
+    });
+
     describe('zooming to another place with an animation', () => {
         let subject, sizedMap, container;
 

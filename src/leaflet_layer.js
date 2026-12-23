@@ -10,6 +10,11 @@ export function leafletLayer(options) {
     return extendLeaflet(options);
 }
 
+// How long (ms) after a drag or pinch move the user still counts as moving the view: on a busy phone the frames between
+// two touch moves can be longer than the default 50 ms, and the heavy tasks that wait for the gesture's end then ran
+// in the middle of it
+const GESTURE_INPUT_TIMEOUT = 200;
+
 // save references to overloaded Leaflet methods
 const originalHandlers = {
     map: {},
@@ -96,11 +101,20 @@ function extendLeaflet(options) {
                 };
                 map.on('resize', this.hooks.resize);
 
-                this.hooks.move = () => {
+                this.hooks.move = (event) => {
                     if (this._updating_tangram) {
                         return;
                     }
                     this._updating_tangram = true;
+
+                    // A pinch zoom (Leaflet's touch zoom) and a zoom animation are user input like a drag, so the
+                    // heavy tasks (labels' text, label collision) wait until they end instead of making them stutter
+                    if (event && event.pinch) {
+                        this.scene.view.markUserInput(GESTURE_INPUT_TIMEOUT);
+                    }
+                    else if (event && event.flyTo) {
+                        this.scene.view.markUserInput();
+                    }
 
                     this.scene.view.setPanning(true);
                     var view = map.getCenter();
@@ -124,7 +138,7 @@ function extendLeaflet(options) {
                 map.on('moveend', this.hooks.moveend);
 
                 this.hooks.drag = () => {
-                    this.scene.view.markUserInput();
+                    this.scene.view.markUserInput(GESTURE_INPUT_TIMEOUT);
                 };
                 map.on('drag', this.hooks.drag);
 

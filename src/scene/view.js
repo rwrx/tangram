@@ -26,7 +26,8 @@ export default class View {
         this.zoom_direction = 0;
 
         this.user_input_at = 0;
-        this.user_input_timeout = 50;
+        this.user_input_timeout = 50; // how long after an input the user still counts as moving the view, by default
+        this.user_input_until = 0;
         this.user_input_active = false;
 
         // Size of viewport in CSS pixels, device pixels, and mercator meters
@@ -100,7 +101,12 @@ export default class View {
             this.camera.update();
         }
         this.pan_snap_timer = ((+new Date()) - this.panning_stop_at) / 1000;
-        this.user_input_active = ((+new Date() - this.user_input_at) < this.user_input_timeout);
+        this.user_input_active = this.isUserInputActive();
+    }
+
+    // Whether the user is moving the view now (user_input_active is updated once per frame)
+    isUserInputActive () {
+        return (+new Date()) < this.user_input_until;
     }
 
     // Set logical pixel size of viewport
@@ -168,8 +174,10 @@ export default class View {
         }
     }
 
-    markUserInput () {
+    // The user moves the view, for the given time (ms) from now
+    markUserInput (timeout = this.user_input_timeout) {
         this.user_input_at = (+new Date());
+        this.user_input_until = Math.max(this.user_input_until, this.user_input_at + timeout);
     }
 
     ready () {

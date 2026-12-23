@@ -21,7 +21,8 @@ export default class TileManager {
             tile_keys: null,
             mesh_set: null,
             zoom: null,
-            zoom_steps: 3 // divisions per zoom at which labels are re-collided (e.g. 0, 0.33, 0.66)
+            zoom_steps: 3, // divisions per zoom at which labels are re-collided (e.g. 0, 0.33, 0.66)
+            deferred: false // a collision pass waits until the user stops moving the view
         };
 
         // Provide a hook for this object to be called from worker threads
@@ -144,6 +145,17 @@ export default class TileManager {
             return Promise.resolve({});
         }
 
+        // While the user moves the view (a drag, a pinch, a wheel zoom), only after zooming out: a pass collides all
+        // the labels of the visible tiles at once (tens of ms in a city on a phone, and it ran again every third of a
+        // zoom level and with each new tile), so the gesture stuttered. Panning and zooming in only move the labels
+        // apart, they stay as they were until the view stops (updateDeferredLabels); zooming out moves them closer
+        // together, without a pass they would pile up
+        if (this.view.isUserInputActive() && !this.isZoomedOutSinceCollision()) {
+            this.collision.deferred = true;
+            return Promise.resolve({});
+        }
+        this.collision.deferred = false;
+
         // Evaluate labels in order of tile build, to prevent previously visible labels
         // from disappearing, e.g. due to a newly loaded repeat label nearby
         tiles.sort((a, b) => a.build_id < b.build_id ? -1 : (a.build_id > b.build_id ? 1 : 0));
@@ -198,6 +210,20 @@ export default class TileManager {
         //     log('debug', `Skip label layout due to on-going layout (zoom ${this.view.zoom.toFixed(2)}, tiles ${this.collision.tile_keys})`);
         // }
         return this.collision.task.promise;
+    }
+
+    // Whether the view was zoomed out by a step (zoom_steps) since the last label collision pass
+    isZoomedOutSinceCollision () {
+        // (both rounded as strings)
+        return this.collision.zoom != null &&
+            Number(roundPrecision(this.view.zoom, this.collision.zoom_steps)) < Number(this.collision.zoom);
+    }
+
+    // The collision pass that waited while the user moved the view, once they stopped
+    updateDeferredLabels () {
+        if (this.collision.deferred && !this.view.isUserInputActive()) {
+            this.updateLabels();
+        }
     }
 
     updateProxyTiles () {
