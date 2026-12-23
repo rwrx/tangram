@@ -7,6 +7,11 @@ import log from '../utils/log';
 import WorkerBroker from '../utils/worker_broker';
 import Task from '../utils/task';
 
+// The pause after a label collision pass, in multiples of the time it took. Each tile that arrives needs a pass over the
+// labels of all the visible tiles: on a phone in a city they took up to 200 ms each, and one after another the map froze
+// until all the tiles were there. With the pause the map is drawn in between, and tiles arriving meanwhile share a pass
+const COLLISION_PAUSE = 4;
+
 export default class TileManager {
 
     constructor({ scene }) {
@@ -22,7 +27,8 @@ export default class TileManager {
             mesh_set: null,
             zoom: null,
             zoom_steps: 3, // divisions per zoom at which labels are re-collided (e.g. 0, 0.33, 0.66)
-            deferred: false // a collision pass waits until the user stops moving the view
+            deferred: false, // a collision pass waits until the user stops moving the view, or for next_at
+            next_at: 0 // when the next collision pass can start, see COLLISION_PAUSE
         };
 
         // Provide a hook for this object to be called from worker threads
@@ -154,6 +160,10 @@ export default class TileManager {
             this.collision.deferred = true;
             return Promise.resolve({});
         }
+        if (!this.collision.task && performance.now() < this.collision.next_at) {
+            this.collision.deferred = true;
+            return Promise.resolve({});
+        }
         this.collision.deferred = false;
 
         // Evaluate labels in order of tile build, to prevent previously visible labels
@@ -185,7 +195,11 @@ export default class TileManager {
                 type: 'tileManagerUpdateLabels',
                 run: async task => {
                     // Do collision pass, then update view
+                    const start = performance.now();
                     const results = await mainThreadLabelCollisionPass(tiles, this.collision.zoom, this.isLoadingVisibleTiles());
+
+                    const end = performance.now();
+                    this.collision.next_at = end + (end - start) * COLLISION_PAUSE;
 
                     // The scene was destroyed during the pass (e.g. the map was switched): nothing is left to draw
                     if (!this.scene) {
@@ -219,7 +233,7 @@ export default class TileManager {
             Number(roundPrecision(this.view.zoom, this.collision.zoom_steps)) < Number(this.collision.zoom);
     }
 
-    // The collision pass that waited while the user moved the view, once they stopped
+    // The collision pass that waited while the user moved the view, once they stopped, or for the pause after the last one
     updateDeferredLabels () {
         if (this.collision.deferred && !this.view.isUserInputActive()) {
             this.updateLabels();
@@ -487,10 +501,12 @@ function roundPrecision (x, d, places = 2) {
 
 // Create a string representing the current set of meshes for a given set of tiles,
 // based on their created timestamp. Used to determine when tiles should be re-collided.
+// Includes the label meshes waiting for their first collision: a pass collides them with the others and then shows
+// them, which doesn't change the set, otherwise each pass was followed by another one with the same labels
 function meshSetString (tiles) {
     return JSON.stringify(
         Object.entries(tiles).map(([,t]) => {
-            return Object.entries(t.meshes).map(([,s]) => {
+            return Object.entries({ ...t.meshes, ...t.pending_label_meshes }).map(([,s]) => {
                 return s.map(m => m.created_at);
             });
         })

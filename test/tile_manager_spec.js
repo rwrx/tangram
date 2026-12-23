@@ -41,6 +41,44 @@ describe('TileManager', function () {
             assert.isNull(tile_manager.collision.task);
         });
 
+        it('collides new labels once: showing them after the pass starts no other pass', async () => {
+            const mesh = { created_at: 1, labels: {} };
+            const tile = {
+                key: 'k', valid: true, built: true, build_id: 1, meshes: {}, pending_label_meshes: { text: [mesh] },
+                coords: midtownTile, style_z: midtownTile.z, isProxy: () => false,
+                swapPendingLabels () {
+                    Object.assign(this.meshes, this.pending_label_meshes);
+                    this.pending_label_meshes = null;
+                },
+                min: { x: 0, y: 0 }, span: { x: 256, y: 256 }
+            };
+            sinon.stub(tile_manager, 'updateTileStates');
+            tile_manager.renderable_tiles = [tile];
+            tile_manager.collision.zoom = null;
+
+            await tile_manager.updateLabels();
+            assert.deepEqual(tile.meshes, { text: [mesh] });
+
+            tile_manager.collision.next_at = 0;
+            tile_manager.updateLabels();
+            assert.isNull(tile_manager.collision.task);
+
+            // A new mesh is collided, after the pause
+            tile.pending_label_meshes = { points: [{ created_at: 2, labels: {} }] };
+            tile_manager.collision.next_at = performance.now() + 10000;
+            tile_manager.updateLabels();
+            assert.isNull(tile_manager.collision.task);
+            assert.isTrue(tile_manager.collision.deferred);
+            tile_manager.updateDeferredLabels();
+            assert.isNull(tile_manager.collision.task);
+
+            tile_manager.collision.next_at = 0;
+            tile_manager.updateDeferredLabels();
+            assert.isNotNull(tile_manager.collision.task);
+            await tile_manager.collision.task.promise;
+            assert.property(tile.meshes, 'points');
+        });
+
         describe('while the user moves the view', () => {
 
             beforeEach(() => {

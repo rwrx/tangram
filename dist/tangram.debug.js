@@ -11931,6 +11931,8 @@ var CollisionGrid = /*#__PURE__*/function () {
     key: "addLabel",
     value: function addLabel(label) {
       var _this = this;
+      label.cells = []; // label knows which cells it falls in, with all its boxes (a curved label has several)
+
       if (label.aabb) {
         this.addLabelBboxes(label, label.aabb);
       }
@@ -11944,9 +11946,9 @@ var CollisionGrid = /*#__PURE__*/function () {
     key: "addLabelBboxes",
     value: function addLabelBboxes(label, aabb) {
       // min/max cells that the label falls into
+      // rows go down from the anchor (the top left corner of the tiles), y goes up: the label's top is its max y
       // keep grid coordinates at zero or above so any labels that go "below" the anchor are in the lowest grid cell
-      var cell_bounds = [Math.max(Math.floor((aabb[0] - this.anchor.x) / this.span), 0), Math.max(Math.floor(-(aabb[1] - this.anchor.y) / this.span), 0), Math.max(Math.floor((aabb[2] - this.anchor.x) / this.span), 0), Math.max(Math.floor(-(aabb[3] - this.anchor.y) / this.span), 0)];
-      label.cells = []; // label knows which cells it falls in
+      var cell_bounds = [Math.max(Math.floor((aabb[0] - this.anchor.x) / this.span), 0), Math.max(Math.floor(-(aabb[3] - this.anchor.y) / this.span), 0), Math.max(Math.floor((aabb[2] - this.anchor.x) / this.span), 0), Math.max(Math.floor(-(aabb[1] - this.anchor.y) / this.span), 0)];
 
       // initialize each grid cell as necessary, and add to label's list of cells
       for (var gy = cell_bounds[1]; gy <= cell_bounds[3]; gy++) {
@@ -11956,7 +11958,10 @@ var CollisionGrid = /*#__PURE__*/function () {
             aabb: [],
             obb: []
           };
-          label.cells.push(this.cells[gy][gx]);
+          var cell = this.cells[gy][gx];
+          if (label.cells.indexOf(cell) === -1) {
+            label.cells.push(cell);
+          }
         }
       }
     }
@@ -13156,7 +13161,13 @@ var TextCanvas = /*#__PURE__*/function () {
     value: function createCanvas() {
       this.canvas = document.createElement('canvas');
       this.canvas.style.backgroundColor = 'transparent'; // render text on transparent background
-      this.context = this.canvas.getContext('2d');
+      // Drawn by the CPU (willReadFrequently), not the GPU: browsers only queue the drawing of a GPU canvas, so a text
+      // seemed to take no time and the tasks' limit per frame (see processRasterizeTask) didn't work. The texts of all
+      // the new tiles were then drawn at once by the GPU process when the canvas became a texture, and in Firefox on
+      // Android, which also has to read the canvas back from the GPU, the map froze meanwhile
+      this.context = this.canvas.getContext('2d', {
+        willReadFrequently: true
+      });
     }
   }, {
     key: "resize",
@@ -13643,6 +13654,11 @@ var TextCanvas = /*#__PURE__*/function () {
         cursor.texture_idx++;
         cursor.texture_resize = true;
         cursor.style_idx = 0;
+
+        // A texture's upload takes time too: the next texture can wait for the next frame
+        if (cursor.texture_idx < textures.length && !Task.shouldContinue(task)) {
+          return false;
+        }
       }
       Task.finish(task, cursor.texture_names);
       return true;
@@ -27302,6 +27318,9 @@ var TilePyramid = /*#__PURE__*/function () {
   }]);
 }();
 
+// The density of the collision grid: its divisions of a tile's side by the number of the tile's labels
+var LABELS_PER_GRID_DIV = 32;
+var MAX_GRID_DIVS = 12;
 var visible = {}; // currently visible labels
 var prev_visible = {}; // previously visible labels (in last collision run)
 
@@ -27332,15 +27351,14 @@ function mainThreadLabelCollisionPass(tiles, view_zoom) {
         return mesh.labels ? Object.keys(mesh.labels).length : 0;
       }))));
     }))));
-    grid_divs = Math.floor(max_tile_label_count / topojson.Geo.tile_size);
-    // heuristic of label density to tile size
+    grid_divs = Math.min(Math.floor(max_tile_label_count / LABELS_PER_GRID_DIV), MAX_GRID_DIVS);
     if (grid_divs > 0) {
       topojson.Collision.initGrid({
         anchor: {
           x: Math.min.apply(Math, topojson._toConsumableArray(tiles.map(function (t) {
             return t.min.x;
           }))),
-          y: Math.min.apply(Math, topojson._toConsumableArray(tiles.map(function (t) {
+          y: Math.max.apply(Math, topojson._toConsumableArray(tiles.map(function (t) {
             return t.min.y;
           })))
         },
@@ -27531,6 +27549,13 @@ function discard(bboxes) {
   return false;
 }
 
+function ownKeys$1(e, r) { var t = Object.keys(e); if (Object.getOwnPropertySymbols) { var o = Object.getOwnPropertySymbols(e); r && (o = o.filter(function (r) { return Object.getOwnPropertyDescriptor(e, r).enumerable; })), t.push.apply(t, o); } return t; }
+function _objectSpread$1(e) { for (var r = 1; r < arguments.length; r++) { var t = null != arguments[r] ? arguments[r] : {}; r % 2 ? ownKeys$1(Object(t), !0).forEach(function (r) { topojson._defineProperty(e, r, t[r]); }) : Object.getOwnPropertyDescriptors ? Object.defineProperties(e, Object.getOwnPropertyDescriptors(t)) : ownKeys$1(Object(t)).forEach(function (r) { Object.defineProperty(e, r, Object.getOwnPropertyDescriptor(t, r)); }); } return e; }
+
+// The pause after a label collision pass, in multiples of the time it took. Each tile that arrives needs a pass over the
+// labels of all the visible tiles: on a phone in a city they took up to 200 ms each, and one after another the map froze
+// until all the tiles were there. With the pause the map is drawn in between, and tiles arriving meanwhile share a pass
+var COLLISION_PAUSE = 4;
 var TileManager = /*#__PURE__*/function () {
   function TileManager(_ref) {
     var scene = _ref.scene;
@@ -27548,7 +27573,9 @@ var TileManager = /*#__PURE__*/function () {
       zoom: null,
       zoom_steps: 3,
       // divisions per zoom at which labels are re-collided (e.g. 0, 0.33, 0.66)
-      deferred: false // a collision pass waits until the user stops moving the view
+      deferred: false,
+      // a collision pass waits until the user stops moving the view, or for next_at
+      next_at: 0 // when the next collision pass can start, see COLLISION_PAUSE
     };
 
     // Provide a hook for this object to be called from worker threads
@@ -27694,6 +27721,10 @@ var TileManager = /*#__PURE__*/function () {
         this.collision.deferred = true;
         return Promise.resolve({});
       }
+      if (!this.collision.task && performance.now() < this.collision.next_at) {
+        this.collision.deferred = true;
+        return Promise.resolve({});
+      }
       this.collision.deferred = false;
 
       // Evaluate labels in order of tile build, to prevent previously visible labels
@@ -27732,10 +27763,14 @@ var TileManager = /*#__PURE__*/function () {
           type: 'tileManagerUpdateLabels',
           run: function run(task) {
             return new Promise(function ($return, $error) {
-              var results;
+              var start, results, end;
+              start = performance.now();
               return Promise.resolve(mainThreadLabelCollisionPass(tiles, _this2.collision.zoom, _this2.isLoadingVisibleTiles())).then(function ($await_1) {
                 try {
                   results = $await_1;
+                  end = performance.now();
+                  _this2.collision.next_at = end + (end - start) * COLLISION_PAUSE;
+
                   // The scene was destroyed during the pass (e.g. the map was switched): nothing is left to draw
                   if (!_this2.scene) {
                     _this2.collision.task = null;
@@ -27775,7 +27810,7 @@ var TileManager = /*#__PURE__*/function () {
       return this.collision.zoom != null && Number(roundPrecision(this.view.zoom, this.collision.zoom_steps)) < Number(this.collision.zoom);
     }
 
-    // The collision pass that waited while the user moved the view, once they stopped
+    // The collision pass that waited while the user moved the view, once they stopped, or for the pause after the last one
   }, {
     key: "updateDeferredLabels",
     value: function updateDeferredLabels() {
@@ -28073,11 +28108,13 @@ function roundPrecision(x, d) {
 
 // Create a string representing the current set of meshes for a given set of tiles,
 // based on their created timestamp. Used to determine when tiles should be re-collided.
+// Includes the label meshes waiting for their first collision: a pass collides them with the others and then shows
+// them, which doesn't change the set, otherwise each pass was followed by another one with the same labels
 function meshSetString(tiles) {
   return JSON.stringify(Object.entries(tiles).map(function (_ref3) {
     var _ref4 = topojson._slicedToArray(_ref3, 2),
       t = _ref4[1];
-    return Object.entries(t.meshes).map(function (_ref5) {
+    return Object.entries(_objectSpread$1(_objectSpread$1({}, t.meshes), t.pending_label_meshes)).map(function (_ref5) {
       var _ref6 = topojson._slicedToArray(_ref5, 2),
         s = _ref6[1];
       return s.map(function (m) {
@@ -30976,7 +31013,7 @@ return index;
 // Script modules can't expose exports
 try {
 	Tangram.debug.ESM = false; // mark build as ES module
-	Tangram.debug.SHA = 'aea185e71520cbb941d2096bbbd5966c67cf1253';
+	Tangram.debug.SHA = 'b2573b10ddd8a512a5c764069886f44270eb86b7';
 	if (false === true && typeof window === 'object') {
 	    window.Tangram = Tangram;
 	}

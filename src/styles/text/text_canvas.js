@@ -20,7 +20,11 @@ export default class TextCanvas {
     createCanvas () {
         this.canvas = document.createElement('canvas');
         this.canvas.style.backgroundColor = 'transparent'; // render text on transparent background
-        this.context = this.canvas.getContext('2d');
+        // Drawn by the CPU (willReadFrequently), not the GPU: browsers only queue the drawing of a GPU canvas, so a text
+        // seemed to take no time and the tasks' limit per frame (see processRasterizeTask) didn't work. The texts of all
+        // the new tiles were then drawn at once by the GPU process when the canvas became a texture, and in Firefox on
+        // Android, which also has to read the canvas back from the GPU, the map froze meanwhile
+        this.context = this.canvas.getContext('2d', { willReadFrequently: true });
     }
 
     resize (width, height) {
@@ -514,6 +518,11 @@ export default class TextCanvas {
             cursor.texture_idx++;
             cursor.texture_resize = true;
             cursor.style_idx = 0;
+
+            // A texture's upload takes time too: the next texture can wait for the next frame
+            if (cursor.texture_idx < textures.length && !Task.shouldContinue(task)) {
+                return false;
+            }
         }
 
         Task.finish(task, cursor.texture_names);

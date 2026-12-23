@@ -11063,6 +11063,8 @@ class CollisionGrid {
     this.cells = {};
   }
   addLabel(label) {
+    label.cells = []; // label knows which cells it falls in, with all its boxes (a curved label has several)
+
     if (label.aabb) {
       this.addLabelBboxes(label, label.aabb);
     }
@@ -11072,9 +11074,9 @@ class CollisionGrid {
   }
   addLabelBboxes(label, aabb) {
     // min/max cells that the label falls into
+    // rows go down from the anchor (the top left corner of the tiles), y goes up: the label's top is its max y
     // keep grid coordinates at zero or above so any labels that go "below" the anchor are in the lowest grid cell
-    const cell_bounds = [Math.max(Math.floor((aabb[0] - this.anchor.x) / this.span), 0), Math.max(Math.floor(-(aabb[1] - this.anchor.y) / this.span), 0), Math.max(Math.floor((aabb[2] - this.anchor.x) / this.span), 0), Math.max(Math.floor(-(aabb[3] - this.anchor.y) / this.span), 0)];
-    label.cells = []; // label knows which cells it falls in
+    const cell_bounds = [Math.max(Math.floor((aabb[0] - this.anchor.x) / this.span), 0), Math.max(Math.floor(-(aabb[3] - this.anchor.y) / this.span), 0), Math.max(Math.floor((aabb[2] - this.anchor.x) / this.span), 0), Math.max(Math.floor(-(aabb[1] - this.anchor.y) / this.span), 0)];
 
     // initialize each grid cell as necessary, and add to label's list of cells
     for (let gy = cell_bounds[1]; gy <= cell_bounds[3]; gy++) {
@@ -11084,7 +11086,10 @@ class CollisionGrid {
           aabb: [],
           obb: []
         };
-        label.cells.push(this.cells[gy][gx]);
+        const cell = this.cells[gy][gx];
+        if (label.cells.indexOf(cell) === -1) {
+          label.cells.push(cell);
+        }
       }
     }
   }
@@ -12164,7 +12169,13 @@ class TextCanvas {
   createCanvas() {
     this.canvas = document.createElement('canvas');
     this.canvas.style.backgroundColor = 'transparent'; // render text on transparent background
-    this.context = this.canvas.getContext('2d');
+    // Drawn by the CPU (willReadFrequently), not the GPU: browsers only queue the drawing of a GPU canvas, so a text
+    // seemed to take no time and the tasks' limit per frame (see processRasterizeTask) didn't work. The texts of all
+    // the new tiles were then drawn at once by the GPU process when the canvas became a texture, and in Firefox on
+    // Android, which also has to read the canvas back from the GPU, the map froze meanwhile
+    this.context = this.canvas.getContext('2d', {
+      willReadFrequently: true
+    });
   }
   resize(width, height) {
     this.canvas.width = width;
@@ -12630,6 +12641,11 @@ class TextCanvas {
       cursor.texture_idx++;
       cursor.texture_resize = true;
       cursor.style_idx = 0;
+
+      // A texture's upload takes time too: the next texture can wait for the next frame
+      if (cursor.texture_idx < textures.length && !Task.shouldContinue(task)) {
+        return false;
+      }
     }
     Task.finish(task, cursor.texture_names);
     return true;
@@ -25514,6 +25530,9 @@ class TilePyramid {
   }
 }
 
+// The density of the collision grid: its divisions of a tile's side by the number of the tile's labels
+const LABELS_PER_GRID_DIV = 32;
+const MAX_GRID_DIVS = 12;
 let visible = {}; // currently visible labels
 let prev_visible = {}; // previously visible labels (in last collision run)
 
@@ -25535,12 +25554,15 @@ async function mainThreadLabelCollisionPass(tiles, view_zoom, hide_breach = fals
 
   // Adaptive collision grid, using a heuristic based on the tile with the most labels
   const max_tile_label_count = Math.max(0, ...Object.values(tiles).map(t => Object.values(t.meshes)).flat().map(meshes => Math.max(0, ...meshes.map(mesh => mesh.labels ? Object.keys(mesh.labels).length : 0))));
-  const grid_divs = Math.floor(max_tile_label_count / topojson.Geo.tile_size); // heuristic of label density to tile size
+
+  // Heuristic of label density to tile size: around 10 divisions were the fastest with a city's labels (5x faster than
+  // a grid of 2, where most labels were still compared with each other), more only add cells to go through
+  const grid_divs = Math.min(Math.floor(max_tile_label_count / LABELS_PER_GRID_DIV), MAX_GRID_DIVS);
   if (grid_divs > 0) {
     topojson.Collision.initGrid({
       anchor: {
         x: Math.min(...tiles.map(t => t.min.x)),
-        y: Math.min(...tiles.map(t => t.min.y))
+        y: Math.max(...tiles.map(t => t.min.y))
       },
       span: tiles[0].span.x / grid_divs
     });
@@ -25717,6 +25739,10 @@ function discard(bboxes, exclude = null) {
   return false;
 }
 
+// The pause after a label collision pass, in multiples of the time it took. Each tile that arrives needs a pass over the
+// labels of all the visible tiles: on a phone in a city they took up to 200 ms each, and one after another the map froze
+// until all the tiles were there. With the pause the map is drawn in between, and tiles arriving meanwhile share a pass
+const COLLISION_PAUSE = 4;
 class TileManager {
   constructor({
     scene
@@ -25734,7 +25760,9 @@ class TileManager {
       zoom: null,
       zoom_steps: 3,
       // divisions per zoom at which labels are re-collided (e.g. 0, 0.33, 0.66)
-      deferred: false // a collision pass waits until the user stops moving the view
+      deferred: false,
+      // a collision pass waits until the user stops moving the view, or for next_at
+      next_at: 0 // when the next collision pass can start, see COLLISION_PAUSE
     };
 
     // Provide a hook for this object to be called from worker threads
@@ -25848,6 +25876,10 @@ class TileManager {
       this.collision.deferred = true;
       return Promise.resolve({});
     }
+    if (!this.collision.task && performance.now() < this.collision.next_at) {
+      this.collision.deferred = true;
+      return Promise.resolve({});
+    }
     this.collision.deferred = false;
 
     // Evaluate labels in order of tile build, to prevent previously visible labels
@@ -25880,7 +25912,10 @@ class TileManager {
         type: 'tileManagerUpdateLabels',
         run: async task => {
           // Do collision pass, then update view
+          const start = performance.now();
           const results = await mainThreadLabelCollisionPass(tiles, this.collision.zoom, this.isLoadingVisibleTiles());
+          const end = performance.now();
+          this.collision.next_at = end + (end - start) * COLLISION_PAUSE;
 
           // The scene was destroyed during the pass (e.g. the map was switched): nothing is left to draw
           if (!this.scene) {
@@ -25913,7 +25948,7 @@ class TileManager {
     return this.collision.zoom != null && Number(roundPrecision(this.view.zoom, this.collision.zoom_steps)) < Number(this.collision.zoom);
   }
 
-  // The collision pass that waited while the user moved the view, once they stopped
+  // The collision pass that waited while the user moved the view, once they stopped, or for the pause after the last one
   updateDeferredLabels() {
     if (this.collision.deferred && !this.view.isUserInputActive()) {
       this.updateLabels();
@@ -26160,9 +26195,14 @@ function roundPrecision(x, d, places = 2) {
 
 // Create a string representing the current set of meshes for a given set of tiles,
 // based on their created timestamp. Used to determine when tiles should be re-collided.
+// Includes the label meshes waiting for their first collision: a pass collides them with the others and then shows
+// them, which doesn't change the set, otherwise each pass was followed by another one with the same labels
 function meshSetString(tiles) {
   return JSON.stringify(Object.entries(tiles).map(([, t]) => {
-    return Object.entries(t.meshes).map(([, s]) => {
+    return Object.entries({
+      ...t.meshes,
+      ...t.pending_label_meshes
+    }).map(([, s]) => {
       return s.map(m => m.created_at);
     });
   }));
@@ -28738,7 +28778,7 @@ return index;
 // Script modules can't expose exports
 try {
 	Tangram.debug.ESM = true; // mark build as ES module
-	Tangram.debug.SHA = 'aea185e71520cbb941d2096bbbd5966c67cf1253';
+	Tangram.debug.SHA = 'b2573b10ddd8a512a5c764069886f44270eb86b7';
 	if (true === true && typeof window === 'object') {
 	    window.Tangram = Tangram;
 	}
