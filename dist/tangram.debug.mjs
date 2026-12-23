@@ -50,7 +50,7 @@ try {
   self.document = self.window.document;
 }
 
-var version$1 = "0.24.6";
+var version$1 = "0.24.7";
 
 var version = 'v' + version$1;
 
@@ -28738,7 +28738,7 @@ return index;
 // Script modules can't expose exports
 try {
 	Tangram.debug.ESM = true; // mark build as ES module
-	Tangram.debug.SHA = 'd02583df348b9f33fdade31bcdf9fb957d579f6b';
+	Tangram.debug.SHA = 'aea185e71520cbb941d2096bbbd5966c67cf1253';
 	if (true === true && typeof window === 'object') {
 	    window.Tangram = Tangram;
 	}
