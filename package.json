@@ -1,6 +1,6 @@
 {
   "name": "tangram",
-  "version": "0.24.8",
+  "version": "0.24.9",
   "description": "WebGL Maps for Vector Tiles",
   "repository": {
     "type": "git",
