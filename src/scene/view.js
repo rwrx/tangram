@@ -28,6 +28,7 @@ export default class View {
         this.user_input_at = 0;
         this.user_input_timeout = 50; // how long after an input the user still counts as moving the view, by default
         this.user_input_until = 0;
+        this.user_zoom_until = 0;
         this.user_input_active = false;
 
         // Size of viewport in CSS pixels, device pixels, and mercator meters
@@ -109,6 +110,11 @@ export default class View {
         return (+new Date()) < this.user_input_until;
     }
 
+    // Whether the user is zooming now, not only panning
+    isUserZooming () {
+        return (+new Date()) < this.user_zoom_until;
+    }
+
     // Set logical pixel size of viewport
     setViewportSize (width, height) {
         this.size.css = { width, height };
@@ -178,6 +184,12 @@ export default class View {
     markUserInput (timeout = this.user_input_timeout) {
         this.user_input_at = (+new Date());
         this.user_input_until = Math.max(this.user_input_until, this.user_input_at + timeout);
+    }
+
+    // The user zooms the view, for the given time (ms) from now
+    markUserZoom (timeout = this.user_input_timeout) {
+        this.markUserInput(timeout);
+        this.user_zoom_until = Math.max(this.user_zoom_until, this.user_input_at + timeout);
     }
 
     ready () {

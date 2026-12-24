@@ -326,7 +326,7 @@ export default class TextCanvas {
             run: this.processRasterizeTask.bind(this),
             cancel: this.cancelRasterizeTask.bind(this),
             pause_factor: 2,         // pause 2 frames when task run past allowed time
-            user_moving_view: false, // don't run task when user is moving view
+            user_zooming_view: false, // don't run task when user is zooming view (while panning, it draws a few texts per frame)
             texts,
             textures,
             texture_prefix,

@@ -126,6 +126,7 @@ describe('Leaflet plugin', () => {
             subject.scene.view.user_input_until = 0;
             map.fire('move', { pinch: true });
             assert.isTrue(subject.scene.view.isUserInputActive());
+            assert.isTrue(subject.scene.view.isUserZooming());
             // Long enough for a busy phone's frames between two touch moves
             assert.isAtLeast(subject.scene.view.user_input_until - Date.now(), 150);
         });
@@ -134,6 +135,7 @@ describe('Leaflet plugin', () => {
             subject.scene.view.user_input_until = 0;
             map.fire('drag');
             assert.isTrue(subject.scene.view.isUserInputActive());
+            assert.isFalse(subject.scene.view.isUserZooming());
         });
 
         it('is no user input when the app moves the map', () => {

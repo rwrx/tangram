@@ -45,6 +45,30 @@ describe('TextCanvas', () => {
             assert.notInclude(Task.queue, task);
         });
 
+        it('waits while the user zooms, not while they pan, then with less time per frame', () => {
+            const canvas = new TextCanvas();
+            const state = Task.state;
+            try {
+                Task.setState({ user_moving_view: true, user_zooming_view: true });
+                canvas.rasterize({}, [{ texture_size: [8, 8] }], 'tile', 'labels-', {});
+                const task = Task.queue.find(t => t.tile_id === 'tile');
+                Task.process(task);
+                assert.isFalse(Texture.create.called);
+
+                Task.setState({ user_moving_view: true, user_zooming_view: false });
+                assert.equal(Task.frameTime(), Task.moving_max_time);
+                Task.process(task);
+                assert.isTrue(Texture.create.called);
+                assert.notInclude(Task.queue, task);
+
+                Task.setState({ user_moving_view: false, user_zooming_view: false });
+                assert.equal(Task.frameTime(), Task.max_time);
+            }
+            finally {
+                Task.setState(state);
+            }
+        });
+
     });
 
 });

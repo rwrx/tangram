@@ -978,6 +978,8 @@ const Task = {
   // current queue of outstanding tasks
   max_time: 20,
   // default time in which all tasks should complete per frame
+  moving_max_time: 6,
+  // the same while the user moves the view, so that it stays smooth
   start_time: null,
   // start time for tasks in current frame
   state: {},
@@ -1002,7 +1004,7 @@ const Task = {
     // Run task immediately if under total frame time
     this.start_time = this.start_time || performance.now(); // start frame timer if necessary
     this.elapsed = performance.now() - this.start_time;
-    if (this.elapsed < Task.max_time || task.immediate) {
+    if (this.elapsed < this.frameTime() || task.immediate) {
       this.process(task);
     }
     return task.promise;
@@ -1014,10 +1016,10 @@ const Task = {
     }
   },
   process(task) {
-    // Skip task while user is moving the view, if the task requests it
+    // Skip task while user is zooming the view, if the task requests it
     // (for intensive tasks that lock the UI, like canvas rasterization)
-    if (this.state.user_moving_view && task.user_moving_view === false) {
-      // log('debug', `*** SKIPPING task id ${task.id}, ${task.type} while user is moving view`);
+    if (this.state.user_zooming_view && task.user_zooming_view === false) {
+      // log('debug', `*** SKIPPING task id ${task.id}, ${task.type} while user is zooming view`);
       return;
     }
 
@@ -1047,7 +1049,7 @@ const Task = {
 
       // Check total frame time
       this.elapsed = performance.now() - this.start_time;
-      if (this.elapsed >= Task.max_time) {
+      if (this.elapsed >= this.frameTime()) {
         this.start_time = null; // reset frame timer
         break;
       }
@@ -1072,7 +1074,11 @@ const Task = {
     // Suspend task if it runs over its specific per-frame limit, or the global limit
     task.elapsed = performance.now() - task.start_time;
     this.elapsed = performance.now() - this.start_time;
-    return task.elapsed < task.max_time && this.elapsed < Task.max_time;
+    return task.elapsed < task.max_time && this.elapsed < this.frameTime();
+  },
+  // Time for all tasks per frame now
+  frameTime() {
+    return this.state.user_moving_view ? this.moving_max_time : this.max_time;
   },
   removeForTile(tile_id) {
     for (let idx = this.queue.length - 1; idx >= 0; idx--) {
@@ -12486,8 +12492,8 @@ class TextCanvas {
       cancel: this.cancelRasterizeTask.bind(this),
       pause_factor: 2,
       // pause 2 frames when task run past allowed time
-      user_moving_view: false,
-      // don't run task when user is moving view
+      user_zooming_view: false,
+      // don't run task when user is zooming view (while panning, it draws a few texts per frame)
       texts,
       textures,
       texture_prefix,
@@ -14012,6 +14018,7 @@ class View {
     this.user_input_at = 0;
     this.user_input_timeout = 50; // how long after an input the user still counts as moving the view, by default
     this.user_input_until = 0;
+    this.user_zoom_until = 0;
     this.user_input_active = false;
 
     // Size of viewport in CSS pixels, device pixels, and mercator meters
@@ -14092,6 +14099,11 @@ class View {
     return +new Date() < this.user_input_until;
   }
 
+  // Whether the user is zooming now, not only panning
+  isUserZooming() {
+    return +new Date() < this.user_zoom_until;
+  }
+
   // Set logical pixel size of viewport
   setViewportSize(width, height) {
     this.size.css = {
@@ -14165,6 +14177,12 @@ class View {
   markUserInput(timeout = this.user_input_timeout) {
     this.user_input_at = +new Date();
     this.user_input_until = Math.max(this.user_input_until, this.user_input_at + timeout);
+  }
+
+  // The user zooms the view, for the given time (ms) from now
+  markUserZoom(timeout = this.user_input_timeout) {
+    this.markUserInput(timeout);
+    this.user_zoom_until = Math.max(this.user_zoom_until, this.user_input_at + timeout);
   }
   ready() {
     // TODO: better concept of "readiness" state?
@@ -25743,6 +25761,8 @@ function discard(bboxes, exclude = null) {
 // labels of all the visible tiles: on a phone in a city they took up to 200 ms each, and one after another the map froze
 // until all the tiles were there. With the pause the map is drawn in between, and tiles arriving meanwhile share a pass
 const COLLISION_PAUSE = 4;
+// Longer while the user pans the view, so that it stays smooth
+const COLLISION_PAUSE_MOVING = 10;
 class TileManager {
   constructor({
     scene
@@ -25762,7 +25782,9 @@ class TileManager {
       // divisions per zoom at which labels are re-collided (e.g. 0, 0.33, 0.66)
       deferred: false,
       // a collision pass waits until the user stops moving the view, or for next_at
-      next_at: 0 // when the next collision pass can start, see COLLISION_PAUSE
+      next_at: 0,
+      // when the next collision pass can start, see COLLISION_PAUSE
+      next_at_moving: 0 // the same while the user moves the view
     };
 
     // Provide a hook for this object to be called from worker threads
@@ -25867,16 +25889,19 @@ class TileManager {
       return Promise.resolve({});
     }
 
-    // While the user moves the view (a drag, a pinch, a wheel zoom), only after zooming out: a pass collides all
-    // the labels of the visible tiles at once (tens of ms in a city on a phone, and it ran again every third of a
-    // zoom level and with each new tile), so the gesture stuttered. Panning and zooming in only move the labels
-    // apart, they stay as they were until the view stops (updateDeferredLabels); zooming out moves them closer
-    // together, without a pass they would pile up
-    if (this.view.isUserInputActive() && !this.isZoomedOutSinceCollision()) {
+    // While the user moves the view, only when it's needed: a pass collides all the labels of the visible tiles at
+    // once, so a gesture stuttered with one for each change. Otherwise the labels stay as they were until the view
+    // stops (updateDeferredLabels). It's needed:
+    // - after zooming out, which moves the labels closer together, without a pass they would pile up
+    // - when panning (a drag) shows new tiles, their labels are hidden until a pass: without it the new parts of the
+    //   map had no POIs and names until the drag ended. While zooming, the labels of the old tiles are still there
+    const moving = this.view.isUserInputActive();
+    if (moving && !this.isZoomedOutSinceCollision() && (this.view.isUserZooming() || !hasPendingLabels(tiles))) {
       this.collision.deferred = true;
       return Promise.resolve({});
     }
-    if (!this.collision.task && performance.now() < this.collision.next_at) {
+    const next_at = moving ? this.collision.next_at_moving : this.collision.next_at;
+    if (!this.collision.task && performance.now() < next_at) {
       this.collision.deferred = true;
       return Promise.resolve({});
     }
@@ -25916,6 +25941,7 @@ class TileManager {
           const results = await mainThreadLabelCollisionPass(tiles, this.collision.zoom, this.isLoadingVisibleTiles());
           const end = performance.now();
           this.collision.next_at = end + (end - start) * COLLISION_PAUSE;
+          this.collision.next_at_moving = end + (end - start) * COLLISION_PAUSE_MOVING;
 
           // The scene was destroyed during the pass (e.g. the map was switched): nothing is left to draw
           if (!this.scene) {
@@ -25948,9 +25974,10 @@ class TileManager {
     return this.collision.zoom != null && Number(roundPrecision(this.view.zoom, this.collision.zoom_steps)) < Number(this.collision.zoom);
   }
 
-  // The collision pass that waited while the user moved the view, once they stopped, or for the pause after the last one
+  // The collision pass that waited while the user moved the view, or for the pause after the last one (called each
+  // frame, updateLabels() decides if it still waits)
   updateDeferredLabels() {
-    if (this.collision.deferred && !this.view.isUserInputActive()) {
+    if (this.collision.deferred) {
       this.updateLabels();
     }
   }
@@ -26191,6 +26218,11 @@ class TileManager {
 // e.g. roundPrecision(x, 4) rounds a number to increments of 0.25
 function roundPrecision(x, d, places = 2) {
   return (Math.floor(x * d) / d).toFixed(places);
+}
+
+// Whether any tile has new labels, hidden until their first collision
+function hasPendingLabels(tiles) {
+  return tiles.some(t => t.pending_label_meshes && Object.keys(t.pending_label_meshes).length > 0);
 }
 
 // Create a string representing the current set of meshes for a given set of tiles,
@@ -26986,7 +27018,8 @@ class Scene {
 
     // Pending background tasks
     topojson.Task.setState({
-      user_moving_view: this.view.user_input_active
+      user_moving_view: this.view.user_input_active,
+      user_zooming_view: this.view.isUserZooming()
     });
     // Not in the last frame after destroy(), which has already removed the tile manager
     if (this.tile_manager) {
@@ -28270,9 +28303,9 @@ function extendLeaflet(options) {
           // A pinch zoom (Leaflet's touch zoom) and a zoom animation are user input like a drag, so the
           // heavy tasks (labels' text, label collision) wait until they end instead of making them stutter
           if (event && event.pinch) {
-            this.scene.view.markUserInput(GESTURE_INPUT_TIMEOUT);
+            this.scene.view.markUserZoom(GESTURE_INPUT_TIMEOUT);
           } else if (event && event.flyTo) {
-            this.scene.view.markUserInput();
+            this.scene.view.markUserZoom();
           }
           this.scene.view.setPanning(true);
           var view = map.getCenter();
@@ -28703,7 +28736,7 @@ function extendLeaflet(options) {
         centerOffset = containerPoint.subtract(viewHalf).multiplyBy(1 - 1 / scale),
         newCenter = map.containerPointToLatLng(viewHalf.add(centerOffset));
       if (scene) {
-        scene.view.markUserInput();
+        scene.view.markUserZoom();
       }
       return map._move(newCenter, zoom, {
         flyTo: true
@@ -28778,7 +28811,7 @@ return index;
 // Script modules can't expose exports
 try {
 	Tangram.debug.ESM = true; // mark build as ES module
-	Tangram.debug.SHA = '7edd7af367d4ea8813f493c3c6ebf96c2a613a8b';
+	Tangram.debug.SHA = '28a585a9617f6fbdc0b9eb34ff8401f50a4b271b';
 	if (true === true && typeof window === 'object') {
 	    window.Tangram = Tangram;
 	}

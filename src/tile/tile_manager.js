@@ -11,6 +11,8 @@ import Task from '../utils/task';
 // labels of all the visible tiles: on a phone in a city they took up to 200 ms each, and one after another the map froze
 // until all the tiles were there. With the pause the map is drawn in between, and tiles arriving meanwhile share a pass
 const COLLISION_PAUSE = 4;
+// Longer while the user pans the view, so that it stays smooth
+const COLLISION_PAUSE_MOVING = 10;
 
 export default class TileManager {
 
@@ -28,7 +30,8 @@ export default class TileManager {
             zoom: null,
             zoom_steps: 3, // divisions per zoom at which labels are re-collided (e.g. 0, 0.33, 0.66)
             deferred: false, // a collision pass waits until the user stops moving the view, or for next_at
-            next_at: 0 // when the next collision pass can start, see COLLISION_PAUSE
+            next_at: 0, // when the next collision pass can start, see COLLISION_PAUSE
+            next_at_moving: 0 // the same while the user moves the view
         };
 
         // Provide a hook for this object to be called from worker threads
@@ -151,16 +154,19 @@ export default class TileManager {
             return Promise.resolve({});
         }
 
-        // While the user moves the view (a drag, a pinch, a wheel zoom), only after zooming out: a pass collides all
-        // the labels of the visible tiles at once (tens of ms in a city on a phone, and it ran again every third of a
-        // zoom level and with each new tile), so the gesture stuttered. Panning and zooming in only move the labels
-        // apart, they stay as they were until the view stops (updateDeferredLabels); zooming out moves them closer
-        // together, without a pass they would pile up
-        if (this.view.isUserInputActive() && !this.isZoomedOutSinceCollision()) {
+        // While the user moves the view, only when it's needed: a pass collides all the labels of the visible tiles at
+        // once, so a gesture stuttered with one for each change. Otherwise the labels stay as they were until the view
+        // stops (updateDeferredLabels). It's needed:
+        // - after zooming out, which moves the labels closer together, without a pass they would pile up
+        // - when panning (a drag) shows new tiles, their labels are hidden until a pass: without it the new parts of the
+        //   map had no POIs and names until the drag ended. While zooming, the labels of the old tiles are still there
+        const moving = this.view.isUserInputActive();
+        if (moving && !this.isZoomedOutSinceCollision() && (this.view.isUserZooming() || !hasPendingLabels(tiles))) {
             this.collision.deferred = true;
             return Promise.resolve({});
         }
-        if (!this.collision.task && performance.now() < this.collision.next_at) {
+        const next_at = moving ? this.collision.next_at_moving : this.collision.next_at;
+        if (!this.collision.task && performance.now() < next_at) {
             this.collision.deferred = true;
             return Promise.resolve({});
         }
@@ -200,6 +206,7 @@ export default class TileManager {
 
                     const end = performance.now();
                     this.collision.next_at = end + (end - start) * COLLISION_PAUSE;
+                    this.collision.next_at_moving = end + (end - start) * COLLISION_PAUSE_MOVING;
 
                     // The scene was destroyed during the pass (e.g. the map was switched): nothing is left to draw
                     if (!this.scene) {
@@ -233,9 +240,10 @@ export default class TileManager {
             Number(roundPrecision(this.view.zoom, this.collision.zoom_steps)) < Number(this.collision.zoom);
     }
 
-    // The collision pass that waited while the user moved the view, once they stopped, or for the pause after the last one
+    // The collision pass that waited while the user moved the view, or for the pause after the last one (called each
+    // frame, updateLabels() decides if it still waits)
     updateDeferredLabels () {
-        if (this.collision.deferred && !this.view.isUserInputActive()) {
+        if (this.collision.deferred) {
             this.updateLabels();
         }
     }
@@ -497,6 +505,11 @@ export default class TileManager {
 // e.g. roundPrecision(x, 4) rounds a number to increments of 0.25
 function roundPrecision (x, d, places = 2) {
     return (Math.floor(x * d) / d).toFixed(places);
+}
+
+// Whether any tile has new labels, hidden until their first collision
+function hasPendingLabels (tiles) {
+    return tiles.some(t => t.pending_label_meshes && Object.keys(t.pending_label_meshes).length > 0);
 }
 
 // Create a string representing the current set of meshes for a given set of tiles,

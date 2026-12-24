@@ -465,7 +465,7 @@ export default class Scene {
         this.update();
 
         // Pending background tasks
-        Task.setState({ user_moving_view: this.view.user_input_active });
+        Task.setState({ user_moving_view: this.view.user_input_active, user_zooming_view: this.view.isUserZooming() });
         // Not in the last frame after destroy(), which has already removed the tile manager
         if (this.tile_manager) {
             this.tile_manager.updateDeferredLabels();

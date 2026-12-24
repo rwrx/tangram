@@ -4,6 +4,7 @@ const Task = {
     id: 0,              // unique id per task
     queue: [],          // current queue of outstanding tasks
     max_time: 20,       // default time in which all tasks should complete per frame
+    moving_max_time: 6, // the same while the user moves the view, so that it stays smooth
     start_time: null,   // start time for tasks in current frame
     state: {},          // track flags about environment state (ex: whether user is currently moving the view)
 
@@ -25,7 +26,7 @@ const Task = {
         // Run task immediately if under total frame time
         this.start_time = this.start_time || performance.now(); // start frame timer if necessary
         this.elapsed = performance.now() - this.start_time;
-        if (this.elapsed < Task.max_time || task.immediate) {
+        if (this.elapsed < this.frameTime() || task.immediate) {
             this.process(task);
         }
 
@@ -40,10 +41,10 @@ const Task = {
     },
 
     process (task) {
-        // Skip task while user is moving the view, if the task requests it
+        // Skip task while user is zooming the view, if the task requests it
         // (for intensive tasks that lock the UI, like canvas rasterization)
-        if (this.state.user_moving_view && task.user_moving_view === false) {
-            // log('debug', `*** SKIPPING task id ${task.id}, ${task.type} while user is moving view`);
+        if (this.state.user_zooming_view && task.user_zooming_view === false) {
+            // log('debug', `*** SKIPPING task id ${task.id}, ${task.type} while user is zooming view`);
             return;
         }
 
@@ -76,7 +77,7 @@ const Task = {
 
             // Check total frame time
             this.elapsed = performance.now() - this.start_time;
-            if (this.elapsed >= Task.max_time) {
+            if (this.elapsed >= this.frameTime()) {
                 this.start_time = null; // reset frame timer
                 break;
             }
@@ -107,7 +108,12 @@ const Task = {
         // Suspend task if it runs over its specific per-frame limit, or the global limit
         task.elapsed = performance.now() - task.start_time;
         this.elapsed = performance.now() - this.start_time;
-        return ((task.elapsed < task.max_time) && (this.elapsed < Task.max_time));
+        return ((task.elapsed < task.max_time) && (this.elapsed < this.frameTime()));
+    },
+
+    // Time for all tasks per frame now
+    frameTime () {
+        return this.state.user_moving_view ? this.moving_max_time : this.max_time;
     },
 
     removeForTile (tile_id) {

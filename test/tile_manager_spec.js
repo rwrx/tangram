@@ -109,6 +109,26 @@ describe('TileManager', function () {
                 await tile_manager.collision.task?.promise;
             });
 
+            it('collides the labels of new tiles when panning, not when zooming', async () => {
+                tile_manager.collision.zoom = '17.00';
+                tile_manager.renderable_tiles[0].pending_label_meshes = { points: [{ created_at: 1, labels: {} }] };
+
+                view.markUserZoom(10000);
+                tile_manager.updateLabels();
+                assert.isNull(tile_manager.collision.mesh_set);
+
+                view.user_zoom_until = 0;
+                tile_manager.collision.next_at_moving = performance.now() + 10000;
+                tile_manager.updateDeferredLabels();
+                assert.isNull(tile_manager.collision.mesh_set);
+
+                tile_manager.collision.next_at_moving = 0;
+                tile_manager.updateDeferredLabels();
+                assert.isNotNull(tile_manager.collision.mesh_set);
+                assert.isFalse(tile_manager.collision.deferred);
+                await tile_manager.collision.task?.promise;
+            });
+
             it('waits when the view was zoomed in', () => {
                 tile_manager.collision.zoom = '16.00';
 

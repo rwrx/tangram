@@ -110,10 +110,10 @@ function extendLeaflet(options) {
                     // A pinch zoom (Leaflet's touch zoom) and a zoom animation are user input like a drag, so the
                     // heavy tasks (labels' text, label collision) wait until they end instead of making them stutter
                     if (event && event.pinch) {
-                        this.scene.view.markUserInput(GESTURE_INPUT_TIMEOUT);
+                        this.scene.view.markUserZoom(GESTURE_INPUT_TIMEOUT);
                     }
                     else if (event && event.flyTo) {
-                        this.scene.view.markUserInput();
+                        this.scene.view.markUserZoom();
                     }
 
                     this.scene.view.setPanning(true);
@@ -593,7 +593,7 @@ function extendLeaflet(options) {
                 newCenter = map.containerPointToLatLng(viewHalf.add(centerOffset));
 
             if (scene) {
-                scene.view.markUserInput();
+                scene.view.markUserZoom();
             }
             return map._move(newCenter, zoom, { flyTo: true });
         };
